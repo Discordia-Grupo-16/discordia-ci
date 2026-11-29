@@ -7,6 +7,10 @@
 # Supports npm workspaces: pass the workspace names and each job fans out over
 # them, so a failing check says which app broke without opening the log.
 #
+# Jobs: lint (ESLint), build, test (opt-in), sast (Semgrep, can be switched off
+# with `security: false`), image (opt-in docker build) and gitleaks (secrets in
+# the git history). There is deliberately no `npm audit` job: see `sast` below.
+#
 # It does not run on its own: each repo's ci.yml calls it with `uses:`.
 
 name: CI
@@ -51,6 +55,11 @@ on:
         description: "Only for repos that ship a container image."
         type: boolean
         default: false
+
+      security:
+        description: "Run Semgrep SAST. Turn off only with a documented reason."
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -141,6 +150,36 @@ jobs:
           path: coverage/
           if-no-files-found: ignore
           retention-days: 14
+
+  # SAST over our own code (not the dependencies). It blocks only on ERROR
+  # severity; WARNING findings stay visible in the log without failing the check.
+  # The image is pinned: a self-updating scanner turns an unrelated push red.
+  #
+  # There is deliberately NO `npm audit` job. On web-app it reports 1 critical
+  # and 9 high vulnerabilities in production dependencies, almost all in the Expo
+  # toolchain (@expo/cli, expo-router, node-forge, shell-quote...). Fixing them
+  # means upgrading the Expo SDK and shipping a new native build, which is out of
+  # scope close to the APK freeze. A job that is always red and that everybody
+  # ignores is worse than none. It is tracked as documented debt: do not add it
+  # without a plan for those findings.
+  sast:
+    if: inputs.security
+    runs-on: ubuntu-latest
+    container: semgrep/semgrep:1.187.0
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tests are excluded: fixtures and mocks trip rules that do not apply there.
+      - name: Semgrep
+        run: >-
+          semgrep scan
+          --config p/typescript
+          --config p/react
+          --error
+          --severity ERROR
+          --metrics off
+          --exclude '**/*.test.*'
+          --exclude '**/test/**'
 
   image:
     if: inputs.docker-build

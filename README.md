@@ -73,6 +73,13 @@ mide para cobertura. Si un repo no lo cumple, su pipeline falla.
 - **El job de gitleaks vive dentro de cada workflow por stack**, no en un `security.yml`
   aparte, para que los required status checks se llamen `CI / gitleaks` y no haya que
   reconfigurar branch protection en cada repo.
+- **Jobs de seguridad por stack** (input `security`, default `true`, para apagarlos solo con
+  un motivo documentado):
+  - `security` en `python-service.yml`: `bandit` (bloquea en severidad y confianza medias)
+    y `pip-audit` sobre lo instalado. El input `pip-audit-ignore` recibe IDs separados por
+    espacios; cada uno se justifica en un comentario del `ci.yml` del repo que llama.
+  - `sast` en `node-app.yml`: Semgrep, bloquea solo `ERROR`. No hay `npm audit` a propósito:
+    da 1 crítica y 9 altas en la cadena de Expo y es deuda documentada.
 - **El CI no corre migraciones.** Los tests crean y borran sus tablas.
 - **No hay service container del bus.** Ningún test publica eventos todavía. Cuando haya
   tests de integración con el broker, se agrega un input `needs-<broker>` y el bloque de
