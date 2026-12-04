@@ -2,6 +2,12 @@
 #
 # Reusable workflow for the FastAPI services: identity, community, mod, monetization.
 # Mirrors the pipeline that went green in community (PR #2), parameterized.
+#
+# Jobs: lint (ruff), test (pytest + coverage gate), security (bandit + pip-audit),
+# build (docker build) and gitleaks (secrets in the git history).
+# The `security` job can be switched off with `security: false`, and individual
+# known vulnerabilities can be waived with `pip-audit-ignore`.
+#
 # It does not run on its own: each repo's ci.yml calls it with `uses:`.
 
 name: CI
@@ -40,6 +46,19 @@ on:
         description: |
           Service-specific environment variables, one per line (KEY=value).
           e.g. IDENTITY_SERVICE_URL=http://localhost:8001
+        type: string
+        default: ""
+
+      security:
+        description: "Run bandit and pip-audit. Turn off only with a documented reason."
+        type: boolean
+        default: true
+
+      pip-audit-ignore:
+        description: |
+          Vulnerability IDs for pip-audit to ignore, separated by spaces
+          (e.g. "PYSEC-2024-1 GHSA-xxxx-xxxx-xxxx"). Justify every ID in a
+          comment in the calling repo's ci.yml, next to the value.
         type: string
         default: ""
 
@@ -119,6 +138,59 @@ jobs:
           name: coverage-${{ github.event.repository.name }}
           path: coverage.xml
           retention-days: 14
+
+  # Separate from `lint` so a red check says what failed (a vulnerable dependency
+  # is not "lint is broken") without opening the log.
+  security:
+    if: inputs.security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+
+      # The tools are pinned here instead of in each repo's requirements-dev.txt:
+      # a self-updating scanner turns an unrelated push red on its own schedule,
+      # and no repo has to touch its dependencies to get the job.
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+          pip install bandit==1.9.4 pip-audit==2.10.1
+
+      # Gate at medium severity AND medium confidence. LOW findings are noise
+      # (typing `assert`s, the word "password" in a variable name) and a gate
+      # that fails on them teaches people to ignore the red.
+      # Only `source-dir` is scanned: tests/ is full of `assert` and alembic/ is
+      # generated. To justify a finding, add `# nosec BXXX` plus the reason on the
+      # same line, e.g. `# nosec B608 - table name comes from a constant`.
+      - name: SAST (bandit)
+        run: bandit -r ${{ inputs.source-dir }} --severity-level medium --confidence-level medium
+
+      # Audits what is actually installed, so it checks the exact versions the
+      # tests ran against, transitive dependencies included. Auditing
+      # requirements.txt instead would resolve in a separate environment and could
+      # pick other versions (and ranges like `>=0.115.0` would hide the real ones).
+      # Consequence: it can go red without any code change when a new CVE appears.
+      #
+      # `discordia-pubsub` is installed from git, not PyPI, so pip-audit cannot
+      # audit it and skips it with a warning. That is expected (it is our own
+      # package), not an error.
+      #
+      # The IDs go through an env var instead of being interpolated into the
+      # script, so a value with shell metacharacters cannot inject commands.
+      - name: Dependency audit (pip-audit)
+        env:
+          PIP_AUDIT_IGNORE: ${{ inputs.pip-audit-ignore }}
+        run: |
+          args=(--progress-spinner off --skip-editable)
+          for id in $PIP_AUDIT_IGNORE; do
+            args+=(--ignore-vuln "$id")
+          done
+          pip-audit "${args[@]}"
 
   build:
     runs-on: ubuntu-latest
